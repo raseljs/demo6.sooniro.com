@@ -36,7 +36,9 @@ async function main() {
     process.exit(1);
   }
   const cloud = readEnvFile(CLOUD_ENV);
-  for (const k of ['DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME', 'BLOB_READ_WRITE_TOKEN']) {
+  // --keep-photos: leave the photos where they are (served by the API from backend/uploads in the repo)
+  const KEEP_PHOTOS = process.argv.includes('--keep-photos');
+  for (const k of ['DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME', ...(KEEP_PHOTOS ? [] : ['BLOB_READ_WRITE_TOKEN'])]) {
     if (!cloud[k]) { console.error(`backend/.env.cloud is missing ${k}`); process.exit(1); }
   }
 
@@ -77,40 +79,57 @@ async function main() {
     if (typeof value !== 'string' || !value.includes('/uploads/')) return value;
     const links = value.match(UPLOAD_LINK);
     if (!links) return value;
+    if (KEEP_PHOTOS) return value.replace(UPLOAD_LINK, (link) => link.replace(/^https?:\/\/[^/]+/, ''));
     for (const link of new Set(links)) await moveFile(link);
     return value.replace(UPLOAD_LINK, (link) => moved.get(link) || link);
   }
 
   console.log('2/3  Copying the data and moving the photos to Vercel Blob…');
   const tables = (await lq("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")).map((r) => r.name);
-  const conn = await db.pool.getConnection();
-  await conn.query('SET FOREIGN_KEY_CHECKS = 0');
   const summary = [];
+  // Pass 1: read every table and upload the photos first (no database connection is held open meanwhile,
+  // because TiDB closes idle connections during a long photo upload)
+  const prepared = [];
+  // Read the online column lists now, in one quick query, then close the pool before the long photo upload
+  const colRows = (await db.pool.query(
+    'SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ?', [cloud.DB_NAME]
+  ))[0];
+  const onlineCols = new Map();
+  for (const { t, c } of colRows) { if (!onlineCols.has(t)) onlineCols.set(t, new Set()); onlineCols.get(t).add(c); }
+  await db.pool.end().catch(() => {});
   for (const t of tables) {
-    let cloudCols;
-    try { cloudCols = new Set((await conn.query(`SHOW COLUMNS FROM \`${t}\``))[0].map((c) => c.Field)); } catch { summary.push(`${t}: skipped (not in the online database)`); continue; }
+    const cloudCols = onlineCols.get(t);
+    if (!cloudCols) { summary.push(`${t}: skipped (not in the online database)`); continue; }
     const rows = await lq(`SELECT * FROM "${t}"`);
-    await conn.query(`DELETE FROM \`${t}\``);
-    if (!rows.length) continue;
-    const cols = Object.keys(rows[0]).filter((c) => cloudCols.has(c));
-    for (let i = 0; i < rows.length; i += 200) {
-      const batch = [];
-      for (const r of rows.slice(i, i + 200)) {
-        const vals = [];
-        for (const c of cols) vals.push(await fixLinks(r[c]));
-        batch.push(vals);
-      }
-      await conn.query(`INSERT INTO \`${t}\` (${cols.map((c) => `\`${c}\``).join(', ')}) VALUES ?`, [batch]);
+    const cols = rows.length ? Object.keys(rows[0]).filter((c) => cloudCols.has(c)) : [];
+    const values = [];
+    for (const r of rows) {
+      const vals = [];
+      for (const c of cols) vals.push(await fixLinks(r[c]));
+      values.push(vals);
     }
-    summary.push(`${t}: ${rows.length}`);
+    prepared.push({ t, cols, values });
+  }
+  // Pass 2: write everything to the online database on a fresh connection
+  const config = require('../src/config');
+  const conn = await require('mysql2/promise').createConnection({
+    ...config.db, charset: 'utf8mb4', dateStrings: true, decimalNumbers: true, enableKeepAlive: true,
+  });
+  await conn.query('SET FOREIGN_KEY_CHECKS = 0');
+  for (const { t, cols, values } of prepared) {
+    await conn.query(`DELETE FROM \`${t}\``);
+    for (let i = 0; i < values.length; i += 200) {
+      await conn.query(`INSERT INTO \`${t}\` (${cols.map((c) => `\`${c}\``).join(', ')}) VALUES ?`, [values.slice(i, i + 200)]);
+    }
+    if (values.length) summary.push(`${t}: ${values.length}`);
   }
   await conn.query('SET FOREIGN_KEY_CHECKS = 1');
-  conn.release();
+  await conn.end();
 
   console.log(`\n3/3  Done.\n  Rows copied → ${summary.join(' · ')}\n  Photos moved → ${[...moved.values()].filter((u) => u.includes('blob.vercel-storage.com')).length}`);
   if (missing.size) console.log(`  Not found on this computer (left as they were): ${[...missing].join(', ')}`);
   console.log('\n  Log in to the admin panel on the live site with the same phone and password as on this computer, then change the password.');
-  await db.pool.end();
+  // (pool already closed before the upload)
 }
 
 main().catch((e) => {

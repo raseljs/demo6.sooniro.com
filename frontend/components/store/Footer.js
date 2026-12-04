@@ -4,10 +4,10 @@ import Icon from '@/components/Icon';
 import { imgUrl, socialLinks, telLink, waLink } from '@/lib/format';
 import { Logo } from './Header';
 
-// Developer credit: opens a WhatsApp chat with DreamSpaceIT with this message already typed
+// Developer credit: opens a WhatsApp chat with Rasel Ahmed with this message already typed
 const DEVELOPER_WHATSAPP = waLink(
-  '8801317768213',
-  'আপনাদের তৈরি করা ওয়েবসাইটটি দেখলাম, খুব ভালো লেগেছে। আমি ওয়েবসাইট তৈরি করা বিষয়ে কথা বলতে চাই।',
+  '8801863840408',
+  'আপনার তৈরি করা ওয়েবসাইটটি দেখলাম, খুব ভালো লেগেছে। আমি ওয়েবসাইট তৈরি করা বিষয়ে কথা বলতে চাই।',
 );
 
 const heading = 'mb-5 border-b border-gold-line pb-3 text-base font-semibold text-gold-deep';
@@ -138,10 +138,10 @@ export default function Footer({ settings: s, menus, categories = [] }) {
                 href={DEVELOPER_WHATSAPP}
                 target="_blank"
                 rel="noopener noreferrer"
-                title="Chat with DreamSpaceIT on WhatsApp"
+                title="Chat with Rasel Ahmed on WhatsApp"
                 className="font-semibold text-gold-deep underline-offset-4 transition hover:underline"
               >
-                DreamSpaceIT
+                Rasel Ahmed
               </a>
             </p>
           </div>
